@@ -627,11 +627,16 @@ impl SelectableTextState {
     }
 
     fn clear_state(&mut self, cx: &mut Context<Self>) -> Option<ClearHandler> {
+        // Only report a change when there was a selection: subscribers notify
+        // their views, so an empty clear would mark them dirty for nothing.
+        let had_selection = self.snapshot.is_some() || self.local_selection;
         self.snapshot = None;
         self.projected_copy_text = None;
         self.local_selection = false;
         cx.emit(TextSelectionEvent::Cleared);
-        cx.emit(TextSelectionEvent::SelectionChanged(None));
+        if had_selection {
+            cx.emit(TextSelectionEvent::SelectionChanged(None));
+        }
         self.clear.clone()
     }
 
@@ -956,6 +961,17 @@ impl WindowSelectionState {
     /// whether a participant or the lifecycle element paints first.
     pub fn finish_frame(&mut self, cx: &mut App) -> Vec<ClearHandler> {
         self.finish_frame_scheduled = false;
+        // A frame that reused a cached view paints this layer but none of the
+        // text inside that view, so nothing registered. Sweeping it would drop
+        // and clear text that is still on screen (and notify its views).
+        if !self.participants.is_empty()
+            && self
+                .participants
+                .values()
+                .all(|registration| registration.generation != self.frame_generation)
+        {
+            return Vec::new();
+        }
         let stale = self
             .participants
             .iter()
@@ -2673,7 +2689,6 @@ mod tests {
             selection_state.end(cx);
 
             selection_state.finish_frame(cx);
-            selection_state.finish_frame(cx);
             second.register(
                 &mut selection_state,
                 20.,
@@ -2681,6 +2696,7 @@ mod tests {
                 1,
                 cx,
             );
+            selection_state.finish_frame(cx);
             selection_state.begin(point(px(1.), px(21.)), true, cx);
             selection_state.update(point(px(8.), px(21.)), cx);
             selection_state.end(cx);
@@ -2970,9 +2986,45 @@ mod tests {
             selection_state.end(cx);
 
             selection_state.finish_frame(cx);
+            // The next frame paints other text but not this participant.
+            let sibling = FakeParticipant::new("sibling", cx);
+            sibling.register(
+                &mut selection_state,
+                20.,
+                TextSelectionScopeId::default(),
+                1,
+                cx,
+            );
             selection_state.finish_frame(cx);
             assert_eq!(selection_state.selected_text(cx), "");
             assert!(participant.selection.snapshot(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn frames_that_register_no_text_keep_the_selection(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut selection_state = WindowSelectionState::default();
+            let participant = FakeParticipant::new("cached", cx);
+            participant.register(
+                &mut selection_state,
+                0.,
+                TextSelectionScopeId::default(),
+                0,
+                cx,
+            );
+            selection_state.begin(point(px(1.), px(1.)), false, cx);
+            selection_state.update(point(px(8.), px(1.)), cx);
+            selection_state.end(cx);
+            let selected = selection_state.selected_text(cx);
+            assert!(!selected.is_empty());
+
+            // A cached view's text doesn't repaint, so it doesn't register.
+            selection_state.finish_frame(cx);
+            selection_state.finish_frame(cx);
+            selection_state.finish_frame(cx);
+            assert_eq!(selection_state.selected_text(cx), selected);
+            assert!(participant.selection.snapshot(cx).is_some());
         });
     }
 

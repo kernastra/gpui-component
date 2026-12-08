@@ -2347,6 +2347,17 @@ impl<M: InputModeKind> Element for TextElement<M> {
         );
 
         self.state.update(cx, |state, cx| {
+            // Notify only when something the next render reads has changed:
+            // an unconditional notify keeps every ancestor view dirty, so a
+            // cached ancestor could never be reused.
+            let offset = state.scroll_handle.offset();
+            let changed = state.last_layout.is_none()
+                || state.last_bounds != Some(bounds)
+                || state.last_cursor != Some(state.cursor())
+                || state.input_bounds != input_bounds
+                || state.last_selected_range != Some(selected_range)
+                || state.scroll_size != prepaint.scroll_size
+                || state.deferred_scroll_offset.is_some();
             state.last_layout = Some(prepaint.last_layout.clone());
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());
@@ -2356,7 +2367,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
 
-            cx.notify();
+            if changed || state.scroll_handle.offset() != offset {
+                cx.notify();
+            }
         });
 
         if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref() {
